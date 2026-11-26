@@ -1,0 +1,5 @@
+.env
+target/
+logs/
+*.log
+application-local.yml

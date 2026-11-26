@@ -1,0 +1,205 @@
+# ============================================================
+# 应用基础
+# ============================================================
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful                    # 优雅停机，等待在途任务完成
+  tomcat:
+    threads:
+      max: 200
+      min-spare: 20
+    accept-count: 100
+    connection-timeout: 5s
+
+spring:
+  application:
+    name: crawler-scheduler
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  lifecycle:
+    timeout-per-shutdown-phase: 30s     # 与 server.shutdown=graceful 配套
+
+  # ---------------- MySQL ----------------
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3307}/${MYSQL_DB:crawler_scheduler}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      pool-name: CrawlerHikariPool
+      minimum-idle: 5
+      maximum-pool-size: 20
+      connection-timeout: 3000
+      validation-timeout: 3000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+      leak-detection-threshold: 60000   # 连接泄漏检测，超过 60s 未归还即告警
+      connection-test-query: SELECT 1
+
+  # ---------------- Flyway ----------------
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    validate-on-migrate: true
+    encoding: UTF-8
+
+  # ---------------- Redis（Lettuce 客户端，供 Redisson 复用配置） ----------------
+  data:
+    redis:
+      host: ${CS_REDIS_HOST:localhost}
+      port: ${CS_REDIS_PORT:6381}
+      database: 0
+      timeout: 3000ms
+      connect-timeout: 3000ms
+      lettuce:
+        pool:
+          enabled: true
+          max-active: 32
+          max-idle: 16
+          min-idle: 4
+          max-wait: 2000ms
+
+  # ---------------- RabbitMQ ----------------
+  rabbitmq:
+    host: ${MQ_HOST:localhost}
+    port: ${MQ_PORT:5674}
+    username: ${MQ_USER:csadmin}
+    password: ${MQ_PASSWORD}
+    virtual-host: ${MQ_VHOST:/scheduler}
+    connection-timeout: 5s
+    requested-heartbeat: 30s
+    publisher-confirm-type: correlated   # 开启发布确认，Outbox Relay 依赖
+    publisher-returns: true
+    template:
+      mandatory: true                    # 路由失败回退到 ReturnCallback
+      retry:
+        enabled: false                   # 重试由 Outbox 控制，避免双重重试
+    listener:
+      simple:
+        acknowledge-mode: manual         # 手动 ACK，事务提交后确认
+        prefetch: 10
+        concurrency: 2
+        max-concurrency: 4
+        default-requeue-rejected: false  # 拒绝不再无限重投，交给 DLQ
+        retry:
+          enabled: false
+
+  # ---------------- Jackson ----------------
+  jackson:
+    time-zone: Asia/Shanghai
+    date-format: yyyy-MM-dd HH:mm:ss
+    default-property-inclusion: non_null
+    deserialization:
+      fail-on-unknown-properties: false
+
+  # ---------------- 上传/请求限制（对应安全基线） ----------------
+  servlet:
+    multipart:
+      max-file-size: 1MB
+      max-request-size: 2MB
+
+
+# ============================================================
+# 业务自定义配置（对应 config.properties 下的 @ConfigurationProperties）
+# ============================================================
+app:
+  worker:
+    id: ${WORKER_ID:}                    # 为空时启动时生成 主机名+UUID 短码
+    lease-seconds: 60                    # 任务租约时长，须大于单次抓取最长耗时
+    claim-idle-millis: 120000            # XAUTOCLAIM 最小空闲时间，须大于正常抓取耗时
+    recover-scan-interval: 30            # 单位：秒（字段是 long，不能写 30s）
+    poll-interval-ms: 500                # Stream 拉取间隔
+    batch-size: 10                       # 单次最多拉取条数
+
+  executor:
+    core-pool-size: ${POOL_CORE:16}      # IO 密集型：约为 CPU 核数 * 2~4
+    max-pool-size: ${POOL_MAX:32}
+    queue-capacity: ${POOL_QUEUE:200}    # 必须有界，禁止无界队列
+    keep-alive-seconds: 60
+    thread-name-prefix: crawl-worker-
+    await-termination-seconds: 30
+    rejected-task-log-enabled: true
+
+  crawler:
+    connect-timeout: 3000
+    read-timeout: 5000
+    max-body-bytes: 1048576              # 1MB，超出即截断或拒绝
+    max-redirects: 3
+    max-text-length: 20000
+    user-agent: "CrawlerScheduler/1.0 (+demo; contact=admin@example.com)"
+    allowed-schemes: [http, https]
+    allowed-ports: [80, 443]
+    allow-private-address: false         # SSRF 防护开关，生产必须 false
+
+  limiter:
+    enabled: true
+    default-permits-per-second: 5        # 每域名默认 5 QPS
+    window-seconds: 1
+    max-permits-per-second: 50           # 动态调参上限，防止被任意放大
+    key-prefix: "crawler:limit:domain:"
+
+  dedup:
+    bloom-enabled: true
+    bloom-expected-insertions: 1000000
+    bloom-false-positive-rate: 0.01
+
+  retry:
+    max-attempts: 3
+    base-backoff-seconds: 5
+    max-backoff-seconds: 300
+    jitter-ratio: 0.2
+
+# ============================================================
+# Actuator / Micrometer
+# ============================================================
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: when_authorized      # 未授权时不暴露数据库/中间件细节
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: true
+    rabbit:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+
+# ============================================================
+# 日志
+# ============================================================
+logging:
+  level:
+    root: INFO
+    com.lgt.scheduler: DEBUG
+    org.springframework.amqp: INFO
+    org.redisson: INFO
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{40} - %msg%n"
+  file:
+    name: logs/crawler-scheduler.log
+    max-size: 100MB
+    max-history: 7
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.lgt.scheduler.task.infrastructure.persistence.entity
+  configuration:
+    map-underscore-to-camel-case: true
+    default-statement-timeout: 5
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl   # 走日志而不是 stdout
+  global-config:
+    banner: false
+    db-config:
+      id-type: assign_id                                  # 雪花 ID，全链路同一个 ID
