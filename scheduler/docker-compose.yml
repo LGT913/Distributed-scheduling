@@ -1,0 +1,109 @@
+name: crawler-scheduler
+
+services:
+  redis:
+    image: redis:8-alpine
+    container_name: cs-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6381:6379"
+    volumes:
+      - cs-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: cs-rabbitmq
+    hostname: cs-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: csadmin
+      RABBITMQ_DEFAULT_PASS: ${MQ_PASSWORD}
+      RABBITMQ_DEFAULT_VHOST: /scheduler
+    ports:
+      - "127.0.0.1:5674:5672"
+      - "127.0.0.1:15674:15672"
+    volumes:
+      - cs-mq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  mysql:
+    image: mysql:8
+    container_name: cs-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: crawler_scheduler
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+      - --max-connections=200
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes:
+      - cs-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  app:
+    image: crawler-scheduler-app:1.0.0
+    build:
+      context: ./scheduler
+    container_name: cs-app
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_PORT: "8080"
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DB: crawler_scheduler
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      CS_REDIS_HOST: redis
+      CS_REDIS_PORT: "6379"
+      MQ_HOST: rabbitmq
+      MQ_PORT: "5672"
+      MQ_USER: csadmin
+      MQ_PASSWORD: ${MQ_PASSWORD}
+      MQ_VHOST: /scheduler
+      CS_ADMIN_TOKEN: ${CS_ADMIN_TOKEN}
+      CS_ADMIN_RATE_LIMIT: "100"
+      APP_CRAWLER_ALLOW_PRIVATE_ADDRESS: "false"
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:8080:8080"
+    mem_limit: 1g
+    cpus: 2
+    stop_grace_period: 40s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    restart: unless-stopped
+
+volumes:
+  cs-redis-data:
+  cs-mq-data:
+  cs-mysql-data:

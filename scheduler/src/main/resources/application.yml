@@ -18,7 +18,11 @@ spring:
     active: ${SPRING_PROFILES_ACTIVE:local}
   lifecycle:
     timeout-per-shutdown-phase: 30s     # 与 server.shutdown=graceful 配套
-
+  task:
+    scheduling:
+      pool:
+        size: 8                          # poll + pump + 3 个恢复扫描互不阻塞
+      thread-name-prefix: scheduler-timer-
   # ---------------- MySQL ----------------
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3307}/${MYSQL_DB:crawler_scheduler}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true
@@ -77,13 +81,17 @@ spring:
         enabled: false                   # 重试由 Outbox 控制，避免双重重试
     listener:
       simple:
-        acknowledge-mode: manual         # 手动 ACK，事务提交后确认
+        acknowledge-mode: auto           # 方法正常返回即 ACK；异常由 retry + default-requeue-rejected 决定进 DLQ
         prefetch: 10
         concurrency: 2
         max-concurrency: 4
         default-requeue-rejected: false  # 拒绝不再无限重投，交给 DLQ
         retry:
-          enabled: false
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1s
+          multiplier: 2
+          max-interval: 10s
 
   # ---------------- Jackson ----------------
   jackson:
@@ -104,6 +112,12 @@ spring:
 # 业务自定义配置（对应 config.properties 下的 @ConfigurationProperties）
 # ============================================================
 app:
+  security:
+    admin-token: ${CS_ADMIN_TOKEN:}
+    admin-rate-limit-per-minute: ${CS_ADMIN_RATE_LIMIT:100}
+    allowed-origins:
+      - http://localhost:8080
+
   worker:
     id: ${WORKER_ID:}                    # 为空时启动时生成 主机名+UUID 短码
     lease-seconds: 60                    # 任务租约时长，须大于单次抓取最长耗时
@@ -137,7 +151,6 @@ app:
     default-permits-per-second: 5        # 每域名默认 5 QPS
     window-seconds: 1
     max-permits-per-second: 50           # 动态调参上限，防止被任意放大
-    key-prefix: "crawler:limit:domain:"
 
   dedup:
     bloom-enabled: true
@@ -149,6 +162,15 @@ app:
     base-backoff-seconds: 5
     max-backoff-seconds: 300
     jitter-ratio: 0.2
+
+  outbox:
+    relay-interval-ms: 1000
+    batch-size: 50
+    confirm-timeout-ms: 5000
+    max-retry: 10
+    base-backoff-seconds: 5
+    max-backoff-seconds: 300
+    sending-timeout-seconds: 120
 
 # ============================================================
 # Actuator / Micrometer
@@ -183,10 +205,12 @@ logging:
   level:
     root: INFO
     com.lgt.scheduler: DEBUG
+    # 关闭 Mapper SQL 参数日志，避免 canonical_url 等原始数据落日志
+    com.lgt.scheduler.task.infrastructure.persistence.mapper: INFO
     org.springframework.amqp: INFO
     org.redisson: INFO
   pattern:
-    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{40} - %msg%n"
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{traceId:-}] %logger{40} - %msg%n"
   file:
     name: logs/crawler-scheduler.log
     max-size: 100MB

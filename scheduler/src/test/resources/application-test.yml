@@ -1,0 +1,13 @@
+spring:
+  rabbitmq:
+    listener:
+      simple:
+        auto-startup: false
+logging:
+  level:
+    com.lgt.scheduler: INFO
+app:
+  security:
+    admin-token: test-admin-token-0123456789
+    allowed-origins:
+      - http://localhost:8080

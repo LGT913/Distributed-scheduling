@@ -6,7 +6,7 @@ services:
     container_name: cs-redis
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     ports:
-      - "6381:6379"
+      - "127.0.0.1:6381:6379"
     volumes:
       - cs-redis-data:/data
     healthcheck:
@@ -25,8 +25,8 @@ services:
       RABBITMQ_DEFAULT_PASS: ${MQ_PASSWORD}
       RABBITMQ_DEFAULT_VHOST: /scheduler
     ports:
-      - "5674:5672"
-      - "15674:15672"
+      - "127.0.0.1:5674:5672"
+      - "127.0.0.1:15674:15672"
     volumes:
       - cs-mq-data:/var/lib/rabbitmq
     healthcheck:
@@ -49,7 +49,7 @@ services:
       - --default-time-zone=+08:00
       - --max-connections=200
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     volumes:
       - cs-mysql-data:/var/lib/mysql
     healthcheck:
@@ -57,6 +57,48 @@ services:
       interval: 15s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
+
+  app:
+    image: crawler-scheduler-app:1.0.0
+    build:
+      context: ./scheduler
+    container_name: cs-app
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      # 用 SPRING_* 直连属性，避免 application-local.yml 中写死的 change_me 覆盖真实口令
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/crawler_scheduler?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SPRING_RABBITMQ_PORT: "5672"
+      SPRING_RABBITMQ_USERNAME: csadmin
+      SPRING_RABBITMQ_PASSWORD: ${MQ_PASSWORD}
+      SPRING_RABBITMQ_VIRTUAL_HOST: /scheduler
+      CS_ADMIN_TOKEN: ${CS_ADMIN_TOKEN}
+      CS_ADMIN_RATE_LIMIT: "100"
+      APP_CRAWLER_ALLOW_PRIVATE_ADDRESS: "false"
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:8080:8080"
+    mem_limit: 1g
+    cpus: 2
+    stop_grace_period: 40s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
     restart: unless-stopped
 
 volumes:

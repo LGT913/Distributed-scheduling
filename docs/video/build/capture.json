@@ -1,0 +1,47 @@
+[
+ {
+  "title": "环境健康",
+  "cmd": "docker compose ps --format \"table {{.Name}}\\t{{.Status}}\"",
+  "out": "NAME          STATUS\ncs-app        Up 44 minutes (healthy)\ncs-mysql      Up 45 minutes (healthy)\ncs-rabbitmq   Up 32 minutes (healthy)\ncs-redis      Up 45 minutes (healthy)"
+ },
+ {
+  "title": "健康检查",
+  "cmd": "curl -s http://localhost:8080/actuator/health",
+  "out": "{\"status\":\"UP\",\"groups\":[\"liveness\",\"readiness\"]}"
+ },
+ {
+  "title": "管理鉴权",
+  "cmd": "curl -o /dev/null -w \"%{http_code}\" http://localhost:8080/api/tasks",
+  "out": "无令牌 -> 401\n携带 X-Admin-Token -> 200"
+ },
+ {
+  "title": "提交任务",
+  "cmd": "curl -X POST .../api/tasks -H \"X-Admin-Token: ***\" -d '{\"urls\":[...3 条]}'",
+  "out": "HTTP 200  accepted=3  ids=2127950145005789185,2127950145039343617,2127950145068703746"
+ },
+ {
+  "title": "任务执行",
+  "cmd": "curl \".../api/tasks/{id}\" -H \"X-Admin-Token: ***\"",
+  "out": "#2127950145005789185  SUCCESS   example.com/?run=1796177824&i=1\n#2127950145039343617  SUCCESS   example.com/?run=1796177824&i=2\n#2127950145068703746  SUCCESS   example.com/?run=1796177824&i=3"
+ },
+ {
+  "title": "数据落库",
+  "cmd": "docker exec cs-mysql mysql -uroot -p*** -e \"select status,count(*) ...\"",
+  "out": "crawl_task:\n  CANCELLED\t1\n  FAILED\t43\n  SUCCESS\t114\noutbox_event:\n  SENT\t42\ncrawl_result: 114 行"
+ },
+ {
+  "title": "实时监控",
+  "cmd": "curl .../api/monitor/snapshot -H \"X-Admin-Token: ***\"",
+  "out": "connections=1  pool=2/4  active=0\nqueue=0  rejected=0\nSUCCESS=114 FAILED=43 RUNNING=0\nstreamPending=0 outboxPending=0"
+ },
+ {
+  "title": "WS 一次性票据",
+  "cmd": "curl -X POST .../api/admin/ws-ticket -H \"X-Admin-Token: ***\"",
+  "out": "HTTP 200  ticket=UfO3sKeeaN...  长度=43  TTL=30s"
+ },
+ {
+  "title": "前端看板",
+  "cmd": "curl -o /dev/null -w \"%{http_code}\" http://localhost:8080/",
+  "out": "index.html HTTP 200\nhttp://localhost:8080/  (Vue3 + ECharts, 2s 推送)"
+ }
+]
